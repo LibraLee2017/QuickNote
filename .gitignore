@@ -43,6 +43,7 @@ desktop.ini
 *.tmp
 *.bak
 
-# Demo recording helper (machine-specific; only demo.gif is committed)
+# Demo generation helper (machine-specific; only demo.gif is committed)
 docs/record_demo.py
 docs/_*
+_gen_demo.py
