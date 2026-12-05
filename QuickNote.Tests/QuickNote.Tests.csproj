@@ -1,0 +1,60 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="14.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{C41D8E20-7B93-4A5F-9E10-3D2C6A8F1B75}</ProjectGuid>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>QuickNote.Tests</RootNamespace>
+    <AssemblyName>QuickNote.Smoke</AssemblyName>
+    <TargetFrameworkVersion>v4.5</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <TargetFrameworkProfile />
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>none</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <!-- 直接编译主项目的核心源码，无需 InternalsVisibleTo；UI 窗体仅链入胶囊，
+       用于反射校验「总数徽章悬停热区」这一纯几何判定（CapsuleForm 不实例化）。 -->
+  <ItemGroup>
+    <Compile Include="..\QuickNote\NativeMethods.cs" />
+    <Compile Include="..\QuickNote\JsonHelper.cs" />
+    <Compile Include="..\QuickNote\AppInfo.cs" />
+    <Compile Include="..\QuickNote\NoteItem.cs" />
+    <Compile Include="..\QuickNote\TimeExpressionParser.cs" />
+    <Compile Include="..\QuickNote\AppConfig.cs" />
+    <Compile Include="..\QuickNote\DataManager.cs" />
+    <Compile Include="..\QuickNote\Theme.cs" />
+    <Compile Include="..\QuickNote\ScrollCapture.cs" />
+    <Compile Include="..\QuickNote\CapsuleForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="SmokeTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="app.config" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

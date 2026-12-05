@@ -1,0 +1,44 @@
+# Build results
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+[Bb]uild/
+.build-check/
+
+# Visual Studio / IDE
+.vs/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.VC.db
+*.opendb
+*.ide/
+
+# WorkBuddy workspace data
+.workbuddy/
+
+# User-specific runtime config (generated on first run)
+config.json
+
+# Archives and binaries
+*.zip
+*.7z
+*.rar
+*.exe
+*.dll
+*.pdb
+*.cache
+*.msi
+
+# OS files
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Logs and temp
+*.log
+*.tmp
+*.bak
