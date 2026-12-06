@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -35,6 +36,7 @@ namespace QuickNote
         private readonly Timer _guardTimer;
         private readonly Timer _undoTimer;
         private readonly Timer _hoverTimer;
+        private readonly Timer _remindTimer;
         private readonly uint _showMeMessage;
 
         private ToolStripMenuItem _autoStartItem;
@@ -48,6 +50,8 @@ namespace QuickNote
         private IntPtr _beforePanel;
         private bool _panelByHover;   // 面板是"悬停徽章"打开的预览：光标移开即自动收起
         private string _balloonTargetPath; // 当前可点击托盘气泡要打开/选中的文件路径
+        private bool _balloonOpenList;     // 当前气泡点击后打开清单（待办提醒）
+        private readonly HashSet<string> _remindedKeys; // 已提醒过的 条目+截止时刻，避免重复打扰
         private bool _exiting;
         private bool _ready;
         private readonly bool _allowVisible = false;
@@ -112,6 +116,14 @@ namespace QuickNote
             _hoverTimer.Tick += OnHoverTick;
             _hoverTimer.Start();
 
+            // 待办到期提醒：每 30 秒巡检一次，启动时也立即检查一次。
+            _remindedKeys = new HashSet<string>();
+            _remindTimer = new Timer();
+            _remindTimer.Interval = 30000;
+            _remindTimer.Tick += delegate(object s, EventArgs e) { CheckDueReminders(); };
+            _remindTimer.Start();
+            CheckDueReminders();
+
             _ready = true;
             RegisterHotKeys();
         }
@@ -161,11 +173,6 @@ namespace QuickNote
                 {
                     dialog.ShowDialog();
                 }
-            });
-            menu.Items.Add("重新注册热键", null, delegate(object s, EventArgs e)
-            {
-                RegisterHotKeys();
-                Balloon("热键已重新注册", "请查看托盘菜单上显示的实际按键", ToolTipIcon.Info);
             });
             menu.Items.Add("打开数据目录", null, delegate(object s, EventArgs e)
             {
@@ -327,6 +334,39 @@ namespace QuickNote
             }
         }
 
+        /// <summary>
+        /// 巡检活动待办：进入截止前 10 分钟窗口时弹一次气泡。
+        /// 用「条目 id + 截止时刻」去重，同一条只提醒一次；改时间后会重新提醒。
+        /// </summary>
+        private void CheckDueReminders()
+        {
+            if (_exiting) return;
+            List<NoteItem> items;
+            try { items = _data.GetActive(); }
+            catch (Exception) { return; }
+            if (items == null) return;
+
+            DateTime now = DateTime.Now;
+            foreach (NoteItem item in items)
+            {
+                if (item == null || !item.IsTodo || item.IsDone) continue;
+                if (!DueReminder.IsDueSoon(item.DueAt, now, DueReminder.AheadMinutes)) continue;
+                string key = item.Id + "|" + item.DueAt;
+                if (!_remindedKeys.Add(key)) continue;
+                BalloonReminder("待办即将到期",
+                    DueReminder.MakeText(item.Text, DueReminder.AheadMinutes));
+            }
+        }
+
+        /// <summary>待办提醒气泡：点击后打开清单查看。</summary>
+        private void BalloonReminder(string title, string text)
+        {
+            _balloonTargetPath = null;
+            _balloonOpenList = true;
+            try { _tray.ShowBalloonTip(6000, title, text, ToolTipIcon.Warning); }
+            catch (Exception) { }
+        }
+
         /// <summary>普通提示气泡：点击不执行任何操作。</summary>
         private void Balloon(string title, string text, ToolTipIcon icon)
         {
@@ -337,14 +377,22 @@ namespace QuickNote
         private void Balloon(string title, string text, ToolTipIcon icon, string targetPath)
         {
             _balloonTargetPath = targetPath;
+            _balloonOpenList = false;
             try { _tray.ShowBalloonTip(5000, title, text, icon); }
             catch (Exception) { }
         }
 
         private void OnBalloonTipClicked(object sender, EventArgs e)
         {
+            bool openList = _balloonOpenList;
+            _balloonOpenList = false;
             string path = _balloonTargetPath;
             _balloonTargetPath = null;
+            if (openList)
+            {
+                TogglePanel(false); // 待办提醒：直接展开清单
+                return;
+            }
             if (string.IsNullOrEmpty(path)) return;
 
             try
@@ -538,6 +586,9 @@ namespace QuickNote
         {
             // 点击面板外区域：自动收起，不强行抢回焦点。图钉固定时不收。
             if (_panel == null || !_panel.Visible || _panel.Pinned) return;
+            // 长文本卡片首次显示会短暂抢走焦点，触发面板 Deactivate。这是"假失焦"，
+            // 用户并未点击面板外；卡片显示期间忽略失焦，避免列表被连带收起。
+            if (_panel.HoverCardBounds != Rectangle.Empty) return;
             HidePanel(false);
         }
 
@@ -577,6 +628,15 @@ namespace QuickNote
             panel.Inflate(12, 12);
             if (panel.Contains(p)) return;
 
+            // 长文本卡片浮在面板正上方（面板矩形之外），光标移到卡片上时
+            // 也算"仍在面板上"，否则巡检会在够向卡片的途中把面板误收起。
+            Rectangle card = _panel.HoverCardBounds;
+            if (card != Rectangle.Empty)
+            {
+                card.Inflate(12, 12);
+                if (card.Contains(p)) return;
+            }
+
             // 纯预览：不归还焦点（打开时也没抢），光标移开即静默收起。
             HidePanel(false);
         }
@@ -587,6 +647,7 @@ namespace QuickNote
             _exiting = true;
             _panelByHover = false;
             _hoverTimer.Stop();
+            _remindTimer.Stop();
             _guardTimer.Stop();
             _undoTimer.Stop();
             _hotKey.Dispose();

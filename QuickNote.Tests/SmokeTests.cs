@@ -64,7 +64,7 @@ namespace QuickNote.Tests
         private static void Run(string dir)
         {
             // 1. JSON 往返（中文、null 字段）
-            NoteItem item = NoteItem.Create("回复张三邮件 / RET 校准", "todo", "Outlook - Inbox");
+            NoteItem item = NoteItem.Create("回复张三邮件 / 预约牙医", "todo", "Outlook - Inbox");
             string json = JsonHelper.Serialize<NoteItem>(item);
             NoteItem back = JsonHelper.Deserialize<NoteItem>(json);
             Check(back != null && back.Id == item.Id && back.Text == item.Text &&
@@ -86,7 +86,7 @@ namespace QuickNote.Tests
             // 3. 写入与计数
             DataManager dm = new DataManager(1, dir);
             dm.Add("回复张三邮件", "todo", "Outlook");
-            dm.Add("优化 RET 端口回损", "idea", "HFSS");
+            dm.Add("优化胶囊动画帧率", "idea", "记事本");
             dm.SaveNow();
             string notesPath = Path.Combine(dir, "notes.json");
             string bakPath = Path.Combine(dir, "notes.json.bak");
@@ -123,7 +123,7 @@ namespace QuickNote.Tests
             }
 
             // 6. 灵感升级 / 归档 / 恢复
-            NoteItem idea = FindByText(dm.GetActive(), "优化 RET 端口回损");
+            NoteItem idea = FindByText(dm.GetActive(), "优化胶囊动画帧率");
             Check(idea != null, "find idea by text");
             if (idea != null)
             {
@@ -237,12 +237,42 @@ namespace QuickNote.Tests
             // 8g. 口语化时间识别：中文日期/时段/时刻 -> ISO 串，正文剥离。
             TestTimeParsing();
 
+            // 8g2. 待办到期前提醒窗口判定（v1.9.3）。
+            TestDueReminder();
+
             // 8h. 带截止时间的条目置顶：新增 / 重启加载 / 恢复 都保持顺序。
             TestDueSorting(dir);
+
+            // 8i. 悬停卡片断行算法（v1.9.8）：确定性度量验证换行/换行符/空串。
+            TestHoverCardWrap();
 
             // 9. 滚动截图拼接：用带唯一行色的合成帧验证重叠检测与去重。
             TestStitching();
             TestBadgeHover();
+        }
+
+        private static void TestHoverCardWrap()
+        {
+            // 每字符固定 10px，便于精确验证断行边界。
+            Func<string, float> measure = delegate(string s) { return s.Length * 10f; };
+
+            List<string> lines = HoverCardLayout.Wrap("这是一个很长的文本需要断行", 40f, measure);
+            Check(lines.Count >= 2, "hover card: long text wraps into multiple lines");
+            foreach (string line in lines)
+                Check(line.Length <= 4, "hover card: each line within max width");
+
+            lines = HoverCardLayout.Wrap("短文本", 200f, measure);
+            Check(lines.Count == 1 && lines[0] == "短文本", "hover card: short text stays one line");
+
+            lines = HoverCardLayout.Wrap("第一行\n第二行", 200f, measure);
+            Check(lines.Count == 2 && lines[0] == "第一行" && lines[1] == "第二行",
+                "hover card: explicit newline splits paragraphs");
+
+            lines = HoverCardLayout.Wrap("", 200f, measure);
+            Check(lines.Count == 0, "hover card: empty text yields no lines");
+
+            lines = HoverCardLayout.Wrap("abcdefgh", 0f, measure);
+            Check(lines.Count == 1 && lines[0] == "abcdefgh", "hover card: non-positive width means no wrap");
         }
 
         private static void TestTimeParsing()
@@ -264,6 +294,46 @@ namespace QuickNote.Tests
             Check(ok && text == "开会" && due.Hour == 14 && due.DayOfWeek == DayOfWeek.Wednesday,
                 "time parse: 下周三下午2点 -> 14:00 Wednesday");
 
+            // v1.9.2：下周六按"下一个周六"算（中文以周一为一周起点），不多算一周。
+            ok = TimeExpressionParser.TryParse("下周六 9点", out text, out due);
+            Check(ok && due.DayOfWeek == DayOfWeek.Saturday && due.Hour == 9 &&
+                  due.Date == now.Date.AddDays(6),
+                "time parse: 下周六 9点 -> next Saturday 09:00 (not +7 extra)");
+
+            // v1.9.2：纯时间输入保留原文作为正文，同时记录 dueAt。
+            ok = TimeExpressionParser.TryParse("下周六 9点", out text, out due);
+            Check(ok && text == "下周六 9点",
+                "time parse: pure-time input keeps original text as body");
+
+            // v1.9.4：相对时间（两分钟后 / 半小时后 / 3天后 ...）
+            DateTime relBefore = DateTime.Now;
+            ok = TimeExpressionParser.TryParse("两分钟后提交周报", out text, out due);
+            DateTime relAfter = DateTime.Now;
+            Check(ok && text == "提交周报" && due >= relBefore.AddMinutes(2) &&
+                  due <= relAfter.AddMinutes(2),
+                "time parse: 两分钟后提交周报 -> +2min, body stripped");
+
+            ok = TimeExpressionParser.TryParse("半小时后开会", out text, out due);
+            Check(ok && text == "开会" && due >= relBefore.AddMinutes(30) &&
+                  due <= relAfter.AddMinutes(30),
+                "time parse: 半小时后 -> +30min");
+
+            ok = TimeExpressionParser.TryParse("3天后交报告", out text, out due);
+            Check(ok && text == "交报告" && due >= relBefore.AddDays(3) &&
+                  due <= relAfter.AddDays(3),
+                "time parse: 3天后 -> +3days");
+
+            ok = TimeExpressionParser.TryParse("10分钟后", out text, out due);
+            Check(ok && text == "10分钟后", "time parse: pure relative keeps original text");
+
+            ok = TimeExpressionParser.TryParse("3天工期", out text, out due);
+            Check(!ok, "time parse: 3天 without 后 not treated as time");
+
+            // v1.9.4：本周X 不再在正文残留"本"字。
+            ok = TimeExpressionParser.TryParse("本周六9点", out text, out due);
+            Check(ok && text == "本周六9点" && due.Hour == 9 && due.DayOfWeek == DayOfWeek.Saturday,
+                "time parse: 本周六9点 -> Saturday, no stray 本");
+
             ok = TimeExpressionParser.TryParse("今晚8点交报表", out text, out due);
             Check(ok && text == "交报表" && due.Hour == 20 && due.Date == now.Date,
                 "time parse: 今晚8点 -> 20:00");
@@ -278,6 +348,25 @@ namespace QuickNote.Tests
             Check(TimeExpressionParser.FormatDue(stored) != null &&
                   TimeExpressionParser.FormatDue(stored).Contains("15:00"),
                 "time parse: stored ISO formats back to label");
+        }
+
+        private static void TestDueReminder()
+        {
+            DateTime now = new DateTime(2026, 12, 6, 9, 0, 0);
+            Func<int, string> at = min => now.AddMinutes(min).ToString("yyyy-MM-ddTHH:mm:ss");
+
+            Check(!DueReminder.IsDueSoon(null, now, 10), "reminder: empty dueAt never fires");
+            Check(!DueReminder.IsDueSoon("not-a-date", now, 10), "reminder: invalid dueAt never fires");
+            Check(DueReminder.IsDueSoon(at(5), now, 10), "reminder: 5 minutes ahead fires");
+            Check(DueReminder.IsDueSoon(at(10), now, 10), "reminder: exactly 10 minutes ahead fires");
+            Check(!DueReminder.IsDueSoon(at(11), now, 10), "reminder: 11 minutes ahead not yet");
+            Check(!DueReminder.IsDueSoon(at(-1), now, 10), "reminder: already overdue not reminded");
+            Check(!DueReminder.IsDueSoon(at(0), now, 10), "reminder: exact due time not reminded again");
+
+            string text = DueReminder.MakeText("交报表", 10);
+            Check(text == "10 分钟后：交报表", "reminder: bubble text");
+            Check(DueReminder.MakeText(new string('x', 50), 10).EndsWith("…"),
+                "reminder: long body truncated");
         }
 
         private static void TestDueSorting(string dir)

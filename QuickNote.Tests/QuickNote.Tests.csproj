@@ -44,6 +44,8 @@
     <Compile Include="..\QuickNote\AppInfo.cs" />
     <Compile Include="..\QuickNote\NoteItem.cs" />
     <Compile Include="..\QuickNote\TimeExpressionParser.cs" />
+    <Compile Include="..\QuickNote\DueReminder.cs" />
+    <Compile Include="..\QuickNote\HoverCardForm.cs" />
     <Compile Include="..\QuickNote\AppConfig.cs" />
     <Compile Include="..\QuickNote\DataManager.cs" />
     <Compile Include="..\QuickNote\Theme.cs" />

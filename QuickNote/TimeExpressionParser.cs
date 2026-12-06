@@ -16,9 +16,17 @@ namespace QuickNote
         private static readonly Regex Pattern = new Regex(
             @"(?<!\d)(?<day>今天|今日|今晚|明天|明日|明晚|后天|大后天|" +
             @"下下周[一二三四五六日天]|下周[一二三四五六日天]|下星期[一二三四五六日天]|" +
+            @"本周[一二三四五六日天]|本星期[一二三四五六日天]|" +
             @"星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]|\d{1,2}/\d{1,2})?" +
             @"\s*(?<period>凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)?\s*" +
             @"(?<h>\d{1,2})\s*(?<mark>点|时|:|：)\s*(?<m>\d{1,2})?\s*(?<half>半)?\s*(?<fen>分)?",
+            RegexOptions.Compiled);
+
+        // 相对时间："两分钟后提交周报" / "半小时后开会" / "3天后交"。
+        // 必须带"后/之后/以后"后缀，避免误伤"3天工期""5分钟"这类纯数量。
+        private static readonly Regex RelativePattern = new Regex(
+            @"(?<num>\d{1,3}|[一二两三四五六七八九十]{1,3}|半)\s*" +
+            @"(?<unit>小时|分钟|秒钟|星期|周|天|分|秒)\s*(?<suffix>之后|以后|后)",
             RegexOptions.Compiled);
 
         /// <summary>识别文字里的时间；成功时输出正文与时刻。</summary>
@@ -27,6 +35,31 @@ namespace QuickNote
             cleanText = raw ?? string.Empty;
             due = default(DateTime);
             if (string.IsNullOrEmpty(raw)) return false;
+
+            // 相对时间优先："两分钟后"这类没有"点/时/:"，先单独处理。
+            Match rel = RelativePattern.Match(raw);
+            if (rel.Success)
+            {
+                double amount;
+                double unitMinutes;
+                switch (rel.Groups["unit"].Value)
+                {
+                    case "秒钟": case "秒": unitMinutes = 1.0 / 60.0; break;
+                    case "分钟": case "分": unitMinutes = 1.0; break;
+                    case "小时": unitMinutes = 60.0; break;
+                    case "星期": case "周": unitMinutes = 7.0 * 24 * 60; break;
+                    default: unitMinutes = 24.0 * 60; break; // 天
+                }
+                if (!TryNumber(rel.Groups["num"].Value, out amount)) return false;
+                double totalMinutes = amount * unitMinutes;
+                if (totalMinutes <= 0 || totalMinutes > 365.0 * 24 * 60) return false;
+                due = DateTime.Now.AddMinutes(totalMinutes);
+
+                string relCleaned = raw.Remove(rel.Index, rel.Length)
+                    .Trim().TrimStart('，', ',', '、', '。').Trim();
+                cleanText = relCleaned.Length == 0 ? raw : relCleaned;
+                return true;
+            }
 
             Match match = Pattern.Match(raw);
             if (!match.Success) return false;
@@ -76,7 +109,9 @@ namespace QuickNote
 
             string cleaned = raw.Remove(match.Index, match.Length)
                 .Trim().TrimStart('，', ',', '、', '。').Trim();
-            if (cleaned.Length == 0) return false; // 整句都是时间，保留原文
+            // v1.9.2：纯时间输入（如"下周六 9 点"）整句被剥离后不再丢弃，
+            // 保留原文作为正文，同时把识别出的时刻写入 dueAt 并置顶显示。
+            if (cleaned.Length == 0) cleaned = raw;
             cleanText = cleaned;
             return true;
         }
@@ -147,32 +182,89 @@ namespace QuickNote
             }
 
             int weekEnd = day.IndexOf("星期", StringComparison.Ordinal);
-            if (weekEnd >= 0)
-            {
-                string weekChar = day.Substring(day.Length - 1);
-                DayOfWeek target = ParseWeekday(weekChar);
-                bool nextWeek = day.StartsWith("下", StringComparison.Ordinal) &&
-                                !day.StartsWith("下下", StringComparison.Ordinal);
-                bool nextNextWeek = day.StartsWith("下下", StringComparison.Ordinal);
-                int delta = ((int)target - (int)now.DayOfWeek + 7) % 7;
-                if (nextWeek) delta += 7;
-                if (nextNextWeek) delta += 14;
-                return now.Date.AddDays(delta);
-            }
+            if (weekEnd >= 0) return ResolveWeekday(day, now);
             weekEnd = day.IndexOf("周", StringComparison.Ordinal);
-            if (weekEnd >= 0)
-            {
-                string weekChar = day.Substring(day.Length - 1);
-                DayOfWeek target = ParseWeekday(weekChar);
-                bool nextWeek = day.StartsWith("下", StringComparison.Ordinal) &&
-                                !day.StartsWith("下下", StringComparison.Ordinal);
-                bool nextNextWeek = day.StartsWith("下下", StringComparison.Ordinal);
-                int delta = ((int)target - (int)now.DayOfWeek + 7) % 7;
-                if (nextWeek) delta += 7;
-                if (nextNextWeek) delta += 14;
-                return now.Date.AddDays(delta);
-            }
+            if (weekEnd >= 0) return ResolveWeekday(day, now);
             return now.Date;
+        }
+
+        /// <summary>
+        /// 解析「周三 / 下周三 / 下下周三」。中文习惯以**周一**为一周起点，
+        /// 而 .NET 的 DayOfWeek 以周日为 0，两者相差一天，是"下周六算错一周"的根因。
+        /// 这里统一换算成"距今天还有几天"：
+        ///   - 本周X（无"下"）：下一次出现该星期几；恰好是今天则算今天。
+        ///   - 下周X：下一个自然周的该星期几（至少 1 天以后）。
+        ///   - 下下周X：再往后一周。
+        /// </summary>
+        private static DateTime ResolveWeekday(string day, DateTime now)
+        {
+            string weekChar = day.Substring(day.Length - 1);
+            DayOfWeek target = ParseWeekday(weekChar);
+
+            // 换成周一=0..周日=6 的中国习惯索引
+            int todayIdx = ((int)now.DayOfWeek + 6) % 7;
+            int targetIdx = ((int)target + 6) % 7;
+
+            bool nextNext = day.StartsWith("下下", StringComparison.Ordinal);
+            bool next = day.StartsWith("下", StringComparison.Ordinal) && !nextNext;
+
+            int delta;
+            if (next || nextNext)
+            {
+                // "下周X" = 本周X（以周一为起点） + 7，不受"今天是否正好是X"影响。
+                // 今天周日、目标周六时：本周六已过，+7 正好是下一个周六（12/12）。
+                delta = targetIdx - todayIdx + 7;
+                if (nextNext) delta += 7;
+            }
+            else
+            {
+                // 裸"周X"：下一次出现该星期几；恰好是今天则算今天。
+                delta = (targetIdx - todayIdx + 7) % 7;
+            }
+            return now.Date.AddDays(delta);
+        }
+
+        /// <summary>解析数量：阿拉伯数字、中文数字（一~十/两）、半。</summary>
+        private static bool TryNumber(string token, out double value)
+        {
+            value = 0;
+            if (string.IsNullOrEmpty(token)) return false;
+            if (double.TryParse(token, out value)) return true;
+
+            int integerPart;
+            switch (token)
+            {
+                case "半": value = 0.5; return true;
+                case "两": case "二": value = 2; return true;
+                case "一": value = 1; return true;
+                case "三": value = 3; return true;
+                case "四": value = 4; return true;
+                case "五": value = 5; return true;
+                case "六": value = 6; return true;
+                case "七": value = 7; return true;
+                case "八": value = 8; return true;
+                case "九": value = 9; return true;
+                case "十": value = 10; return true;
+            }
+            // 十一 ~ 十九
+            if (token.Length == 2 && token[0] == '十' &&
+                int.TryParse(token[1].ToString(), out integerPart))
+            {
+                value = 10 + integerPart;
+                return true;
+            }
+            // 二十 / 二十一 ... 二十九
+            if (token.Length >= 2 && token[0] == '二' && token[1] == '十')
+            {
+                int tens = 20;
+                if (token.Length == 2) { value = tens; return true; }
+                if (int.TryParse(token[2].ToString(), out integerPart))
+                {
+                    value = tens + integerPart;
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static DayOfWeek ParseWeekday(string c)

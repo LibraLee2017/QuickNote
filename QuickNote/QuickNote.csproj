@@ -48,6 +48,8 @@
     <Compile Include="AppInfo.cs" />
     <Compile Include="NoteItem.cs" />
     <Compile Include="TimeExpressionParser.cs" />
+    <Compile Include="DueReminder.cs" />
+    <Compile Include="HoverCardForm.cs" />
     <Compile Include="AppConfig.cs" />
     <Compile Include="DataManager.cs" />
     <Compile Include="HotKeyManager.cs" />

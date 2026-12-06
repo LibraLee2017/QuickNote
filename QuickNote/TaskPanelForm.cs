@@ -51,9 +51,18 @@ namespace QuickNote
         private Rectangle _closeButton;
         private Rectangle _pinButton;   // 右上角图钉：固定后不自动收起
         private bool _pinned;
-        private readonly ToolTip _tip = new ToolTip();
-        private string _tipText;        // 当前 tooltip 内容，避免重复 SetToolTip
+        private readonly HoverCardForm _card;   // 自绘悬停卡片，取代不可靠的系统 ToolTip
+        private string _tipText;        // 当前悬停目标文本（null = 无提示）
+        private int _tipHoverTicks;     // 悬停计时，16ms/tick
+        private bool _tipShown;         // 卡片是否已弹出
+        private Point _tipPoint;        // 鼠标客户区坐标（用于卡片水平跟随）
+        private const int TipDelayTicks = 22;      // ≈350ms 后弹出
         private Point _baseLocation;
+        private bool _dragging;           // 图钉固定后，拖动标题栏移动面板
+        private bool _suppressClick;      // 拖动刚结束：吞掉随之而来的 Click，避免误触按钮
+        private bool _userMoved;          // 用户拖动过：关闭再打开时保留该位置，不再跟随胶囊
+        private Point _dragOrigin;        // 拖动起点（屏幕坐标）
+        private Point _dragPanelOrigin;   // 拖动起点的面板 Location
         private TextBox _editBox;    // 双击条目后浮出的行内编辑框
         private string _editingId;
         private int _selectedIndex = -1; // 键盘导航当前行，-1 表示未选中
@@ -102,10 +111,8 @@ namespace QuickNote
             _tick.Interval = 16;
             _tick.Tick += OnTick;
 
-            // 长文本 / 图钉的悬浮提示
-            _tip.InitialDelay = 350;
-            _tip.ReshowDelay = 80;
-            _tip.AutoPopDelay = 10000;
+            // 长文本悬停提示：自绘卡片窗体，完全自己控制位置与状态。
+            _card = new HoverCardForm();
 
             RefreshData();
             Theme.ApplyRoundedRegion(this, 12f);
@@ -113,6 +120,19 @@ namespace QuickNote
 
         /// <summary>图钉状态：固定后 MainForm 不因失焦 / 悬停移开自动收起本面板。</summary>
         public bool Pinned { get { return _pinned; } }
+
+        /// <summary>
+        /// 悬停卡片的屏幕矩形（未显示时为 Rectangle.Empty）。MainForm 的悬停巡检
+        /// 据此把卡片区域也视为"仍在面板上"，避免光标移到卡片上时面板被误收起。
+        /// </summary>
+        public Rectangle HoverCardBounds
+        {
+            get
+            {
+                if (_card == null || !_card.IsCardShown) return Rectangle.Empty;
+                return _card.Bounds;
+            }
+        }
 
         /// <summary>
         /// 显示时不抢焦点：悬停徽章展开的是"预览"，不能打断用户正在进行的输入。
@@ -166,8 +186,12 @@ namespace QuickNote
                 y = capsule.Top - height - 10;
                 if (y < area.Top + 8) y = area.Top + 8;
             }
-            _baseLocation = new Point(x, y);
-            Location = _baseLocation;
+            // 用户手动拖过面板就保留该位置，关闭再打开不再跳回胶囊上方。
+            if (!_userMoved)
+            {
+                _baseLocation = new Point(x, y);
+                Location = _baseLocation;
+            }
             Theme.ApplyRoundedRegion(this, 12f);
             LayoutRows();
             _needPaint = true;
@@ -306,6 +330,7 @@ namespace QuickNote
                 }
                 dirty = true; // 撤销倒计时需要持续刷新
             }
+            TickTooltip();
             if (dirty || _needPaint)
             {
                 Invalidate();
@@ -329,8 +354,41 @@ namespace QuickNote
             base.OnMouseWheel(e);
         }
 
+        /// <summary>图钉固定后，按住标题栏空白处即可拖动面板到任意位置。</summary>
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && _pinned &&
+                e.Location.Y >= 0 && e.Location.Y < HeaderHeight &&
+                !_closeButton.Contains(e.Location) && !_pinButton.Contains(e.Location) &&
+                !_viewButton.Contains(e.Location))
+            {
+                _dragging = true;
+                _suppressClick = false;
+                _dragOrigin = Cursor.Position;
+                _dragPanelOrigin = Location;
+                Capture = true;
+                HideTooltip();
+                Cursor = Cursors.SizeAll;
+                return;
+            }
+            base.OnMouseDown(e);
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            if (_dragging)
+            {
+                Point cur = Cursor.Position;
+                Location = new Point(_dragPanelOrigin.X + cur.X - _dragOrigin.X,
+                                     _dragPanelOrigin.Y + cur.Y - _dragOrigin.Y);
+                _baseLocation = Location; // 拖动后的位置成为下次展开动画的基准
+                if (Math.Abs(cur.X - _dragOrigin.X) + Math.Abs(cur.Y - _dragOrigin.Y) > 3)
+                {
+                    _suppressClick = true; // 真的移动过才吞 Click，原地点击仍可操作按钮
+                    _userMoved = true;     // 记住自定义位置，下次展开不再跟随胶囊
+                }
+                return;
+            }
             string hit = HitTest(e.Location);
             if (hit != _hoverHit)
             {
@@ -343,22 +401,43 @@ namespace QuickNote
             base.OnMouseMove(e);
         }
 
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                Cursor = Cursors.Default;
+                return;
+            }
+            base.OnMouseUp(e);
+        }
+
         protected override void OnMouseLeave(EventArgs e)
         {
             UpdateTooltip(null);
             base.OnMouseLeave(e);
         }
 
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            // 面板收起时独立卡片不会随之隐藏，显式收掉，避免"关了列表还挂着提示"。
+            if (!Visible) HideTooltip();
+            base.OnVisibleChanged(e);
+        }
+
         /// <summary>
         /// 悬浮提示：行内文本被省略号截断（或多行只显示第一行）时显示完整内容；
-        /// 图钉按钮提示固定语义。文本不变时不重复 SetToolTip，避免闪烁。
+        /// 图钉按钮提示固定语义。系统 ToolTip 在本面板上不可靠（1.9.6/1.9.7 返工），
+        /// 现改由自绘卡片承载：这里只记下悬停文本与鼠标位置，由 OnTick 计时弹出。
         /// </summary>
         private void UpdateTooltip(string hit)
         {
             string text = null;
             if (hit == "pin")
             {
-                text = _pinned ? "已固定 · 点击取消固定" : "固定面板 · 打开期间不自动收起";
+                text = _pinned ? "已固定 · 可拖动标题栏移动面板，点击取消固定"
+                               : "固定面板 · 打开期间不自动收起";
             }
             else if (hit != null && hit.StartsWith("row|", StringComparison.Ordinal))
             {
@@ -372,9 +451,53 @@ namespace QuickNote
                     }
                 }
             }
-            if (text == _tipText) return;
+            if (text == _tipText)
+            {
+                // 同一目标内移动：只更新候选坐标（尚未弹出时 tooltip 会跟到新位置），
+                // 已弹出则保持在首次弹出的位置，避免 Hide/Show 造成闪烁。
+                if (!_tipShown) _tipPoint = PointToClient(Cursor.Position);
+                return;
+            }
+            HideTooltip();
             _tipText = text;
-            _tip.SetToolTip(this, text);
+            _tipHoverTicks = 0;
+            _tipPoint = PointToClient(Cursor.Position);
+        }
+
+        /// <summary>立即隐藏提示并复位弹出状态。</summary>
+        private void HideTooltip()
+        {
+            if (_card != null) _card.HideCard();
+            _tipShown = false;
+        }
+
+        /// <summary>由 16ms 的 OnTick 驱动：悬停满 350ms 后弹出自绘卡片。</summary>
+        private void TickTooltip()
+        {
+            if (string.IsNullOrEmpty(_tipText))
+            {
+                if (_tipShown) HideTooltip();
+                return;
+            }
+            if (_tipShown)
+            {
+                // 卡片固定在面板正上方、鼠标水平跟随；持续刷新位置以便鼠标横向移动时跟随。
+                _card.ShowFor(_tipText, Bounds, PointToScreen(_tipPoint));
+                return;
+            }
+            _tipHoverTicks++;
+            if (_tipHoverTicks >= TipDelayTicks)
+            {
+                try
+                {
+                    _card.ShowFor(_tipText, Bounds, PointToScreen(_tipPoint));
+                    _tipShown = true;
+                }
+                catch (Exception)
+                {
+                    // 极端情况下卡片句柄异常，忽略，不影响面板本身。
+                }
+            }
         }
 
         /// <summary>主文本是否被行内省略号截断，或多行文本在单行区域内显示不全。</summary>
@@ -384,10 +507,15 @@ namespace QuickNote
             if (string.IsNullOrEmpty(text)) return false;
             if (text.IndexOf('\n') >= 0) return true; // 单行行高只放得下第一行
             float avail = PanelWidth - 50f - GetRowTextReserve(item);
+            // 度量方式必须与 DrawRow 的实际绘制完全一致：那里 Theme.DrawText 用的是
+            // 默认 StringFormat（含 GDI+ 字距 padding + EllipsisCharacter）。此前用
+            // GenericTypographic 量得偏窄，像"很长的普通条目…"这类临界长度的文本
+            // 会被误判为未截断——画面上明明有省略号，却不弹悬停卡片（v2.0.0 修复）。
             using (Graphics g = CreateGraphics())
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            using (StringFormat sf = new StringFormat())
             {
-                sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
                 SizeF size = g.MeasureString(text, _textFont, int.MaxValue, sf);
                 return size.Width > avail;
             }
@@ -520,6 +648,11 @@ namespace QuickNote
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
+            if (_suppressClick)
+            {
+                _suppressClick = false;
+                return;
+            }
             if (e.Button == MouseButtons.Left)
             {
                 string hit = HitTest(e.Location);
@@ -538,6 +671,7 @@ namespace QuickNote
                 if (hit == "pin")
                 {
                     _pinned = !_pinned;
+                    if (!_pinned) _userMoved = false; // 解除固定：下次展开重新跟随胶囊
                     UpdateTooltip(hit);
                     _needPaint = true;
                     return;
@@ -968,7 +1102,7 @@ namespace QuickNote
             if (disposing)
             {
                 if (_tick != null) _tick.Dispose();
-                if (_tip != null) _tip.Dispose();
+                if (_card != null) _card.Dispose();
                 if (_titleFont != null) _titleFont.Dispose();
                 if (_subFont != null) _subFont.Dispose();
                 if (_textFont != null) _textFont.Dispose();

@@ -26,6 +26,9 @@ namespace QuickNote
         private Point _target;
         private double _t;
         private bool _closing;
+        private readonly int _lineHeight;
+        private readonly int _boxMinHeight;
+        private readonly int _boxMaxHeight;
 
         public InputForm(AppConfig config)
         {
@@ -33,13 +36,18 @@ namespace QuickNote
             _tipFont = Theme.MakeFont(9.5f);
             _smallFont = Theme.MakeFont(9f);
             _boxFont = Theme.MakeFont(15f);
+            // 单行高度按实际字体测量（高 DPI 下 15pt 会被放大），输入框默认只放一行，
+            // 最多长到 6 行；再长就固定高度并显示滚动条。
+            _lineHeight = TextRenderer.MeasureText("国", _boxFont).Height;
+            _boxMinHeight = _lineHeight + 6;
+            _boxMaxHeight = _lineHeight * 6 + 6;
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             BackColor = Theme.Backdrop;
-            Size = new Size(560, 178);
+            Size = new Size(560, _boxMinHeight + 106); // 输入框 + 上下空白/底部提示
             Opacity = 0.97;
             KeyPreview = true;
             DoubleBuffered = true;
@@ -48,17 +56,17 @@ namespace QuickNote
 
             _box = new TextBox();
             _box.Location = new Point(24, 54);
-            _box.Size = new Size(Width - 48, 72);
+            _box.Size = new Size(Width - 48, _boxMinHeight);
             _box.BorderStyle = BorderStyle.None;
             _box.BackColor = Theme.Backdrop;
             _box.ForeColor = Theme.Text;
             _box.Font = _boxFont;
             // 多行模式：Shift+Enter 换行、Enter 提交（见 ProcessCmdKey）。
             _box.Multiline = true;
-            _box.ScrollBars = ScrollBars.Vertical;
+            _box.ScrollBars = ScrollBars.None; // 默认隐藏，内容超出可视高度再显示（见 UpdateScrollBars）
             _box.MaxLength = 500;
             _box.TabStop = true;
-            _box.TextChanged += delegate(object s, EventArgs e) { Invalidate(); };
+            _box.TextChanged += delegate(object s, EventArgs e) { AutoGrow(); UpdateScrollBars(); Invalidate(); };
             Controls.Add(_box);
 
             _anim = new Timer();
@@ -84,6 +92,8 @@ namespace QuickNote
             _prevHwnd = previous;
             _sourceWindow = sourceWindow ?? string.Empty;
             _box.Text = string.Empty;
+            AutoGrow();
+            UpdateScrollBars();
             _currentType = "todo";
             _closing = false;
             _t = 0;
@@ -252,9 +262,12 @@ namespace QuickNote
                 new RectangleF(Width - 230f, 16f, 206f, 18f),
                 StringAlignment.Far, StringAlignment.Center, true);
 
+            // 分隔线与底部提示都跟随输入框底边，输入框自动增高时不会被盖住。
+            float boxBottom = _box.Bottom;
+            float lineY = boxBottom + 6f;
             using (Pen underline = new Pen(Theme.WithAlpha(typeColor, 190), 1.5f))
             {
-                g.DrawLine(underline, 24f, 132f, Width - 24f, 132f);
+                g.DrawLine(underline, 24f, lineY, Width - 24f, lineY);
             }
 
             // 底部两段的宽度依赖字体实际渲染尺寸；笔记本高 DPI 下 9pt 字会被放大，
@@ -269,25 +282,69 @@ namespace QuickNote
             float hintW = MeasureText(g, hint, _smallFont);
             float fromW = string.IsNullOrEmpty(from) ? 0f : MeasureText(g, from, _smallFont);
             const float gap = 12f;
+            float hintY = boxBottom + 18f;
             if (fromW <= 0 || hintW + gap + fromW <= avail)
             {
                 Theme.DrawText(g, hint, _smallFont, Theme.Muted,
-                    new RectangleF(left, 144f, avail - (fromW > 0 ? fromW + gap : 0f), 20f),
+                    new RectangleF(left, hintY, avail - (fromW > 0 ? fromW + gap : 0f), 20f),
                     StringAlignment.Near, StringAlignment.Center, true);
                 if (fromW > 0)
                     Theme.DrawText(g, from, _smallFont, Theme.WithAlpha(Theme.Muted, 210),
-                        new RectangleF(right - fromW, 144f, fromW, 20f),
+                        new RectangleF(right - fromW, hintY, fromW, 20f),
                         StringAlignment.Far, StringAlignment.Center, true);
             }
             else
             {
                 Theme.DrawText(g, hint, _smallFont, Theme.Muted,
-                    new RectangleF(left, 139f, avail, 18f),
+                    new RectangleF(left, hintY - 5f, avail, 18f),
                     StringAlignment.Near, StringAlignment.Center, true);
                 Theme.DrawText(g, from, _smallFont, Theme.WithAlpha(Theme.Muted, 210),
-                    new RectangleF(left, 157f, avail, 18f),
+                    new RectangleF(left, hintY + 13f, avail, 18f),
                     StringAlignment.Near, StringAlignment.Center, true);
             }
+        }
+
+        /// <summary>
+        /// 输入框默认只显示一行，随换行自动增高，最多到 6 行；再长交给滚动条。
+        /// 窗体高度跟着变，底部提示位置基于输入框底边，不会被盖住。
+        /// </summary>
+        private void AutoGrow()
+        {
+            if (_box == null) return;
+            int textWidth = Math.Max(1, _box.Width - SystemInformation.VerticalScrollBarWidth - 4);
+            Size measured = TextRenderer.MeasureText(
+                _box.Text, _box.Font,
+                new Size(textWidth, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            int lines = Math.Max(1, (measured.Height + _lineHeight - 1) / _lineHeight);
+            int want = Math.Min(_boxMaxHeight, Math.Max(_boxMinHeight, lines * _lineHeight + 6));
+            if (_box.Height != want)
+            {
+                _box.Height = want;
+                Height = want + 106;
+            }
+        }
+
+        /// <summary>
+        /// 滚动条按需显示：只在实际文本高度超过可视高度时才打开 Vertical，
+        /// 空输入框或少量文字不显示右侧滚动条。测量宽度固定按"含滚动条"计算，
+        /// 避免显示/隐藏切换时因可用宽度变化来回抖动。
+        /// </summary>
+        private void UpdateScrollBars()
+        {
+            if (_box == null || !_box.Multiline) return;
+            // 预留滚动条宽度与 TextBox 内边距，保证判定稳定。
+            int textWidth = Math.Max(1, _box.Width - SystemInformation.VerticalScrollBarWidth - 4);
+            Size measured = TextRenderer.MeasureText(
+                _box.Text, _box.Font,
+                new Size(textWidth, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            bool need = measured.Height > _box.ClientSize.Height - 2;
+            ScrollBars desired = need ? ScrollBars.Vertical : ScrollBars.None;
+            if (_box.ScrollBars == desired) return;
+            int caret = _box.SelectionStart;
+            _box.ScrollBars = desired;
+            if (caret <= _box.TextLength) _box.SelectionStart = caret;
         }
 
         /// <summary>按实际字体测量单行文本宽度，用于底部提示的动态分栏。</summary>
