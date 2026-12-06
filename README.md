@@ -83,6 +83,7 @@
 ## 更多
 
 - [QUICKSTART.md](QUICKSTART.md) — 完整动作指南与「卡住了怎么办」
+- [新功能快速上手.md](新功能快速上手.md) — 口语化时间 / 键盘导航 / 图钉固定 / 悬停卡片速查
 - [更新说明.md](更新说明.md) — 版本历史
 - [preview/quicknote-preview.html](preview/quicknote-preview.html) — 浏览器交互原型（直接打开即可体验）
 
