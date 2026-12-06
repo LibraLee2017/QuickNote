@@ -47,3 +47,7 @@ desktop.ini
 docs/record_demo.py
 docs/_*
 _gen_demo.py
+
+# Extracted version snapshots (local only)
+QuickNote-v1.10.0/
+QuickNote-v1.91.zip
